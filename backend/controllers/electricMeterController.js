@@ -1,7 +1,6 @@
+import { writeMeter, meterPeriod } from "../middleware/meterValidation.js";
 import ElectricMeter from "../models/ElectricMeter.model.js";
 import Contract from "../models/Contract.model.js";
-import Room from "../models/Room.model.js";
-import Tenant from "../models/Tenant.model.js";
 
 export const getRoomElectric = async (req, res) => {
   try {
@@ -57,70 +56,17 @@ export const getRoomElectric = async (req, res) => {
 };
 
 // Tạo hoặc cập nhật chỉ số điện
-export const createElectricMeter = async (req, res) => {
-  try {
-    const { contract_id, currentIndex, recordDate } = req.body;
-
-    const date = new Date(recordDate || Date.now());
-    const monthStart = new Date(date.getFullYear(), date.getMonth(), 1);
-    const monthEnd = new Date(date.getFullYear(), date.getMonth() + 1, 0);
-
-    const existing = await ElectricMeter.findOne({
-      contract_id,
-      recordDate: { $gte: monthStart, $lte: monthEnd },
-    });
-
-    if (existing) {
-      existing.currentIndex = currentIndex;
-      existing.consumed = currentIndex - existing.previousIndex;
-      existing.recordDate = date;
-      await existing.save();
-      return res.status(200).json({
-        success: true,
-        updated: true,
-        message: "Updated existing electric record.",
-        record: existing,
-      });
-    }
-
-    const last = await ElectricMeter.findOne({
-      contract_id,
-      recordDate: { $lt: monthStart },
-    }).sort({ recordDate: -1 });
-
-    const previousIndex = last?.currentIndex || 0;
-
-    const newRecord = new ElectricMeter({
-      contract_id,
-      previousIndex,
-      currentIndex,
-      consumed: currentIndex - previousIndex,
-      recordDate: date,
-    });
-
-    await newRecord.save();
-    return res.status(201).json({
-      success: true,
-      created: true,
-      message: "Created new electric record.",
-      record: newRecord,
-    });
-  } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
-  }
-};
+export const createElectricMeter = (req, res) => writeMeter(req, res, ElectricMeter, "electric");
 
 // Lấy lịch sử chỉ số điện theo tháng
 export const getElectricMeterHistory = async (req, res) => {
   try {
-    const month = parseInt(req.query.month);
-    const year = parseInt(req.query.year);
-
-    const start = new Date(year, month - 1, 1);
-    const end = new Date(year, month, 0);
+    const period = meterPeriod(res, req.query);
+    if (!period) return;
+    const { start, end } = period;
 
     const records = await ElectricMeter.find({
-      recordDate: { $gte: start, $lte: end },
+      recordDate: { $gte: start, $lt: end },
     }).populate({
       path: "contract_id",
       populate: [

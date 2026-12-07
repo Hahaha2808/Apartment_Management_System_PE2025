@@ -1,3 +1,4 @@
+import { checkedInput, validParameters, rejectInput, monthDate } from "../middleware/inputValidation.js";
 import Room from "../models/Room.model.js";
 import Contract from "../models/Contract.model.js";
 import Payment from "../models/Payment.model.js";
@@ -7,31 +8,17 @@ import Service from "../models/Service.model.js";
 
 export const createPayment = async (req, res) => {
   try {
-    const { monthYear, roomId, invoiceDate } = req.body;
-
-    const now = new Date();
-    const invoiceMonthDate = new Date(invoiceDate);
-    if (
-      invoiceMonthDate.getFullYear() > now.getFullYear() ||
-      (invoiceMonthDate.getFullYear() === now.getFullYear() &&
-        invoiceMonthDate.getMonth() > now.getMonth())
-    ) {
-      return res
-        .status(400)
-        .json({ message: "You cannot create a payment for a future month." });
-    }
-
-    const start = new Date(`${monthYear}-01T00:00:00.000Z`);
-    const end = new Date(
-      start.getFullYear(),
-      start.getMonth() + 1,
-      0,
-      23,
-      59,
-      59,
-      999
-    );
-
+    const body = req.body ?? {};
+    const input = checkedInput(res, "calculation", {
+      selectedRoom: body.roomId,
+      invoiceDate: body.invoiceDate,
+      billingMonth: monthDate(body.monthYear),
+    });
+    if (!input) return;
+    if (!input.billingMonth) return rejectInput(res, { monthYear: "Select a billing month." });
+    const { selectedRoom: roomId, invoiceDate } = input;
+    const start = new Date(input.billingMonth);
+    const end = new Date(start.getFullYear(), start.getMonth() + 1, 0, 23, 59, 59, 999);
     const room = await Room.findOne({ _id: roomId, landlordID: req.user.id });
     if (!room) return res.status(404).json({ message: "Room not found" });
 
@@ -140,7 +127,9 @@ export const createPayment = async (req, res) => {
 
 export const getPayments = async (req, res) => {
   try {
-    const { startDate, endDate } = req.query;
+    const range = checkedInput(res, "dateRange", req.query);
+    if (!range) return;
+    const { startDate, endDate } = range;
     const landlordId = req.user.id;
 
     const rooms = await Room.find({ landlordID: landlordId });
@@ -152,23 +141,13 @@ export const getPayments = async (req, res) => {
 
     const query = { contract_id: { $in: Array.from(contractIdSet) } };
 
-    if (startDate && endDate) {
-      const start = new Date(startDate);
-      const end = new Date(endDate);
-
-      const sameMonth =
-        start.getFullYear() === end.getFullYear() &&
-        start.getMonth() === end.getMonth();
-
-      query.month = sameMonth
-        ? {
-            $gte: new Date(start.getFullYear(), start.getMonth(), 1),
-            $lt: new Date(start.getFullYear(), start.getMonth() + 1, 1),
-          }
-        : {
-            $gte: new Date(start.getFullYear(), start.getMonth(), 1),
-            $lt: new Date(end.getFullYear(), end.getMonth() + 1, 1),
-          };
+    if (startDate || endDate) {
+      const start = startDate ? new Date(startDate) : null;
+      const end = endDate ? new Date(endDate) : null;
+      query.month = {
+        ...(start ? { $gte: new Date(start.getFullYear(), start.getMonth(), 1) } : {}),
+        ...(end ? { $lt: new Date(end.getFullYear(), end.getMonth() + 1, 1) } : {}),
+      };
     }
 
     const payments = await Payment.find(query).sort({ createdAt: -1 });
@@ -181,6 +160,7 @@ export const getPayments = async (req, res) => {
 
 export const getPaymentById = async (req, res) => {
   try {
+    if (!validParameters(req, res)) return;
     const { id } = req.params;
 
     const payment = await Payment.findById(id);
@@ -214,6 +194,7 @@ export const getPaymentById = async (req, res) => {
 
 export const deletePayment = async (req, res) => {
   try {
+    if (!validParameters(req, res)) return;
     const { id } = req.params;
     const landlordId = req.user.id;
 
@@ -242,20 +223,13 @@ export const deletePayment = async (req, res) => {
 
 export const collectPayment = async (req, res) => {
   try {
+    if (!validParameters(req, res)) return;
     const { id } = req.params;
-    const { amount, date } = req.body;
+    const input = checkedInput(res, "collection", req.body);
+    if (!input) return;
+    const { amount, date } = input;
     const landlordId = req.user.id;
 
-    /*
-    if (!amount || amount <= 0) {
-      return res.status(400).json({ message: "Amount must be greater than 0." });
-    }
-
-    const today = new Date().toISOString().slice(0, 10);
-    if (date > today) {
-      return res.status(400).json({ message: "Payment date cannot be in the future." });
-    }
-    */
     const payment = await Payment.findById(id);
     if (!payment) {
       return res.status(404).json({ message: "Payment not found." });
@@ -267,6 +241,7 @@ export const collectPayment = async (req, res) => {
     if (!contract || !room || room.landlordID.toString() !== landlordId) {
       return res.status(403).json({ message: "Unauthorized access." });
     }
+    if (!checkedInput(res, "collection", input, { remaining: payment.remaining })) return;
 
     const newAmountPaid = payment.amount_paid + amount;
     const newRemaining = Math.max(payment.total_amount - newAmountPaid, 0);

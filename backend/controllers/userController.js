@@ -1,3 +1,4 @@
+import { checkedInput } from "../middleware/inputValidation.js";
 import User from "../models/User.model.js";
 import bcrypt from "bcryptjs";
 import RefreshSession from "../models/RefreshSession.model.js";
@@ -15,8 +16,9 @@ dotenv.config();
 
 export const registerUser = async (req, res) => {
   try {
-    const { fullname, username, email, password, phone_number } = req.body;
-    // Validate input
+    const input = checkedInput(res, "register", req.body);
+    if (!input) return;
+    const { fullname, username, email, password, phone_number } = input;
 
     // Check email or username already exists
     const existingUser = await User.findOne({
@@ -51,14 +53,20 @@ export const registerUser = async (req, res) => {
 
 export const SignInUser = async (req, res) => {
   try {
-    const { email, password } = req.body;
-    if (!email || !password) {
-      return res
-        .status(400)
-        .json({ message: "Email and password are required" });
+    const { email, password } = req.body ?? {};
+    if (typeof email !== "string" || typeof password !== "string" || !email || !password) {
+      return res.status(400).json({
+        message: "Email and password are required",
+        errors: {
+          ...(typeof email !== "string" || !email ? { email: "Enter an email address." } : {}),
+          ...(typeof password !== "string" || !password ? { password: "Enter a password." } : {}),
+        },
+      });
     }
+    const input = checkedInput(res, "register", { email }, { partial: true });
+    if (!input) return;
 
-    const user = await User.findOne({ email });
+    const user = await User.findOne({ email: input.email });
     if (!user) {
       return res.status(400).json({ message: "This email is not registered." });
     }

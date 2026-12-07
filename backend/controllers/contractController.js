@@ -1,12 +1,30 @@
+import { checkedInput, validParameters, rejectInput, storedInput, monthDate } from "../middleware/inputValidation.js";
+import Tenant from "../models/Tenant.model.js";
 import Room from "../models/Room.model.js";
 import Service from "../models/Service.model.js";
 import Contract from "../models/Contract.model.js";
-import cron from "node-cron";
 
-import mongoose from "mongoose";
+async function validSelections(res, values, landlordID) {
+  const tenant = await Tenant.exists({ _id: values.tenantId });
+  if (!tenant) {
+    rejectInput(res, { tenantId: "Select an existing tenant." });
+    return false;
+  }
+  if (values.serviceIds?.length) {
+    const ids = [...new Set(values.serviceIds)];
+    const count = await Service.countDocuments({ _id: { $in: ids }, landlordID, status: { $ne: "deleted" } });
+    if (count !== ids.length) {
+      rejectInput(res, { serviceIds: "Select available services belonging to this landlord." });
+      return false;
+    }
+  }
+  return true;
+}
 
 export const createContract = async (req, res) => {
   try {
+    const input = checkedInput(res, "contract", req.body);
+    if (!input) return;
     const {
       roomId,
       tenantId,
@@ -16,19 +34,17 @@ export const createContract = async (req, res) => {
       payPer,
       status,
       serviceIds,
-    } = req.body;
-
-    if (!roomId || !tenantId || !startDate || !endDate || !deposit) {
-      return res.status(400).json({ message: "Missing required fields." });
-    }
+    } = input;
 
     const room = await Room.findById(roomId);
     if (!room) return res.status(404).json({ message: "Room not found." });
     if (room.landlordID.toString() !== req.user.id) {
       return res.status(403).json({ message: "Unauthorized." });
     }
+    if (!await validSelections(res, input, req.user.id)) return;
 
     const monthlyFee = room.price;
+    if (!checkedInput(res, "contract", { ...input, monthlyFee })) return;
 
     const newContract = new Contract({
       roomId,
@@ -73,6 +89,7 @@ export const getAllContracts = async (req, res) => {
 
 export const getContractById = async (req, res) => {
   try {
+    if (!validParameters(req, res)) return;
     const contract = await Contract.findById(req.params.id)
       .populate("roomId")
       .populate("tenantId")
@@ -92,14 +109,21 @@ export const getContractById = async (req, res) => {
 
 export const updateContract = async (req, res) => {
   try {
+    if (!validParameters(req, res)) return;
     const contract = await Contract.findById(req.params.id).populate("roomId");
     if (!contract || contract.roomId.landlordID.toString() !== req.user.id) {
       return res.status(403).json({ message: "Unauthorized" });
     }
+    const input = checkedInput(res, "contract", req.body, { stored: contract });
+    if (!input) return;
+    const merged = { ...storedInput("contract", contract), ...input };
+    const room = await Room.findById(merged.roomId);
+    if (!room || room.landlordID.toString() !== req.user.id) return res.status(403).json({ message: "Unauthorized" });
+    if (!await validSelections(res, merged, req.user.id)) return;
 
     const updatedContract = await Contract.findByIdAndUpdate(
       req.params.id,
-      req.body,
+      input,
       { new: true }
     );
 
@@ -107,13 +131,13 @@ export const updateContract = async (req, res) => {
       return res.status(404).json({ message: "Contract not found." });
     }
 
-    if (req.body.status === "terminated") {
+    if (input.status === "terminated") {
       const today = new Date();
       updatedContract.endDate = today;
       await updatedContract.save();
     }
 
-    if (req.body.status) {
+    if (input.status) {
       const stillActive = await Contract.findOne({
         roomId: updatedContract.roomId,
         status: "active",
@@ -121,7 +145,7 @@ export const updateContract = async (req, res) => {
       });
 
       const newStatus =
-        req.body.status === "active" || stillActive ? "rented" : "available";
+        input.status === "active" || stillActive ? "rented" : "available";
 
       await Room.findByIdAndUpdate(updatedContract.roomId, {
         status: newStatus,
@@ -141,6 +165,7 @@ export const updateContract = async (req, res) => {
 
 export const deleteContract = async (req, res) => {
   try {
+    if (!validParameters(req, res)) return;
     const contract = await Contract.findById(req.params.id).populate("roomId");
     if (!contract || contract.roomId.landlordID.toString() !== req.user.id) {
       return res.status(403).json({ message: "Unauthorized" });
@@ -157,6 +182,7 @@ export const deleteContract = async (req, res) => {
 
 export const getActiveContractByRoom = async (req, res) => {
   try {
+    if (!validParameters(req, res)) return;
     const landlordID = req.user.id;
     const room = await Room.findById(req.params.roomId);
     if (!room || room.landlordID.toString() !== landlordID) {
@@ -230,20 +256,30 @@ export const getExpiringContracts = async (req, res) => {
 export const getAllCustomers = async (req, res) => {
   try {
     const landlordID = req.user.id;
-    const { status, monthStart, monthEnd } = req.query;
+    const filters = checkedInput(res, "customerFilters", { status: req.query.status });
+    if (!filters) return;
+    const range = checkedInput(res, "dateRange", {
+      startDate: monthDate(req.query.monthStart),
+      endDate: monthDate(req.query.monthEnd),
+    });
+    if (!range) return;
+    const { status } = filters;
+    const { startDate: monthStart, endDate: monthEnd } = range;
 
     const rooms = await Room.find({ landlordID }).select("_id");
     const roomIds = rooms.map((r) => r._id);
 
     const query = { roomId: { $in: roomIds } };
 
-    if (monthStart && monthEnd) {
-      const from = new Date(`${monthStart}-01`);
-      const to = new Date(`${monthEnd}-01`);
-      to.setMonth(to.getMonth() + 1);
-      to.setDate(0);
-      to.setHours(23, 59, 59, 999);
-      query.startDate = { $gte: from, $lte: to };
+    if (monthStart || monthEnd) {
+      const from = monthStart ? new Date(monthStart) : null;
+      const to = monthEnd ? new Date(monthEnd) : null;
+      if (to) {
+        to.setMonth(to.getMonth() + 1);
+        to.setDate(0);
+        to.setHours(23, 59, 59, 999);
+      }
+      query.startDate = { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) };
     }
 
     if (status) {

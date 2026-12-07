@@ -1,9 +1,12 @@
+import { checkedInput, validParameters } from "../middleware/inputValidation.js";
 import Tenant from "../models/Tenant.model.js";
 import Contract from "../models/Contract.model.js";
 import Room from "../models/Room.model.js";
 
 // Create tenant
 export const createTenant = async (req, res) => {
+  const input = checkedInput(res, "tenant", req.body);
+  if (!input) return;
   const {
     fullname,
     birthday,
@@ -19,13 +22,8 @@ export const createTenant = async (req, res) => {
     vehicleNumber,
     permanentAddress,
     note,
-  } = req.body;
+  } = input;
 
-  if (!fullname || !birthday || !CIDNumber || !sex || !phone1 || !email) {
-    return res
-      .status(400)
-      .json({ success: false, error: "Missing required fields" });
-  }
 
   try {
     const tenant = new Tenant({
@@ -75,6 +73,7 @@ export const getAllTenants = async (req, res) => {
 // Get tenant by ID
 export const getTenantById = async (req, res) => {
   try {
+    if (!validParameters(req, res)) return;
     const landlordID = req.user.id;
 
     const tenant = await Tenant.findById(req.params.id).populate({
@@ -102,6 +101,7 @@ export const getTenantById = async (req, res) => {
 // Update tenant
 export const updateTenant = async (req, res) => {
   try {
+    if (!validParameters(req, res)) return;
     const tenantId = req.params.id;
 
     const contract = await Contract.findOne({ tenantId }).populate("roomId");
@@ -112,7 +112,11 @@ export const updateTenant = async (req, res) => {
     if (contract.roomId.landlordID.toString() !== req.user.id) {
       return res.status(403).json({ message: "Unauthorized to update tenant" });
     }
-    const updatedTenant = await Tenant.findByIdAndUpdate(tenantId, req.body, {
+    const tenant = await Tenant.findById(tenantId);
+    if (!tenant) return res.status(404).json({ message: "Tenant not found" });
+    const input = checkedInput(res, "tenant", req.body, { stored: tenant });
+    if (!input) return;
+    const updatedTenant = await Tenant.findByIdAndUpdate(tenantId, input, {
       new: true,
       runValidators: true,
     });
@@ -126,6 +130,7 @@ export const updateTenant = async (req, res) => {
 // Delete tenant
 export const deleteTenant = async (req, res) => {
   try {
+    if (!validParameters(req, res)) return;
     const landlordID = req.user.id;
 
     const tenant = await Tenant.findById(req.params.id).populate({

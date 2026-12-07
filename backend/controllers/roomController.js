@@ -1,9 +1,12 @@
+import { checkedInput, validParameters, rejectInput } from "../middleware/inputValidation.js";
 import Room from "../models/Room.model.js";
 import Contract from "../models/Contract.model.js";
 
 // Add new room
 export const addRoom = async (req, res) => {
   try {
+    const input = checkedInput(res, "room", req.body);
+    if (!input) return;
     const {
       roomNumber,
       price,
@@ -17,23 +20,10 @@ export const addRoom = async (req, res) => {
       allowFemale,
       description,
       status,
-    } = req.body;
+    } = input;
 
     const image = req.file ? req.file.filename : null;
 
-    if (
-      !roomNumber ||
-      !price ||
-      !maxPeople ||
-      !area ||
-      !numberBedroom ||
-      !address
-    ) {
-      return res.status(400).json({
-        success: false,
-        error: "Please fill in all required fields.",
-      });
-    }
 
     const newRoom = new Room({
       roomNumber,
@@ -77,8 +67,11 @@ export const addRoom = async (req, res) => {
 // Get all rooms
 export const getAllRooms = async (req, res) => {
   try {
+    const filters = checkedInput(res, "roomFilters", req.query);
+    if (!filters) return;
     const { roomStatus, feeStatus, roomSearch, area, numberBedroom, address } =
-      req.query;
+      filters;
+    const literalSearch = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
     const query = {
       landlordID: req.user.id,
@@ -87,10 +80,10 @@ export const getAllRooms = async (req, res) => {
 
     if (roomStatus) query.status = roomStatus;
     if (feeStatus) query.feeStatus = feeStatus;
-    if (roomSearch) query.roomNumber = { $regex: roomSearch, $options: "i" };
+    if (roomSearch) query.roomNumber = { $regex: literalSearch(roomSearch), $options: "i" };
     if (area) query.area = Number(area);
     if (numberBedroom) query.numberBedroom = Number(numberBedroom);
-    if (address) query.address = { $regex: address, $options: "i" };
+    if (address) query.address = { $regex: literalSearch(address), $options: "i" };
 
     const rooms = await Room.find(query).lean();
 
@@ -139,6 +132,7 @@ export const getAllRooms = async (req, res) => {
 // Get room by ID
 export const getRoomById = async (req, res) => {
   try {
+    if (!validParameters(req, res)) return;
     const room = await Room.findById(req.params.id);
 
     if (!room) return res.status(404).json({ message: "Room not found." });
@@ -162,6 +156,7 @@ export const getRoomById = async (req, res) => {
 // Update room
 export const updateRoom = async (req, res) => {
   try {
+    if (!validParameters(req, res)) return;
     const room = await Room.findById(req.params.id);
 
     if (!room) return res.status(404).json({ message: "Room not found." });
@@ -173,7 +168,8 @@ export const updateRoom = async (req, res) => {
         .json({ message: "Unauthorized to update this room." });
     }
 
-    const updatedData = { ...req.body };
+    const updatedData = checkedInput(res, "room", req.body, { stored: room });
+    if (!updatedData) return;
     if (req.file) {
       updatedData.image = req.file.filename;
     }
@@ -198,6 +194,7 @@ export const updateRoom = async (req, res) => {
 // PATCH /api/rooms/:id/status
 export const updateRoomStatus = async (req, res) => {
   try {
+    if (!validParameters(req, res)) return;
     const room = await Room.findById(req.params.id);
     if (!room) {
       return res.status(404).json({ message: "Room not found." });
@@ -208,13 +205,10 @@ export const updateRoomStatus = async (req, res) => {
       return res.status(403).json({ message: "Unauthorized." });
     }
 
-    const { status } = req.body;
-
-    // Validate status
-    const allowedStatuses = ["available", "rented", "disabled"];
-    if (!allowedStatuses.includes(status)) {
-      return res.status(400).json({ message: "Invalid status value." });
-    }
+    if (!req.body?.status) return rejectInput(res, { status: "Select a supported value." });
+    const input = checkedInput(res, "room", { status: req.body.status }, { stored: room });
+    if (!input) return;
+    const { status } = input;
 
     // switch to disabled → check if there are any active contracts
     if (status === "disabled") {
@@ -284,12 +278,11 @@ export const getRoomStatusSummary = async (req, res) => {
 
 export const getAvailableRoomsInRange = async (req, res) => {
   try {
-    const { startDate, endDate } = req.query;
+    const range = checkedInput(res, "booking", req.query);
+    if (!range) return;
+    const { startDate, endDate } = range;
     const landlordID = req.user.id;
 
-    if (!startDate || !endDate) {
-      return res.status(400).json({ message: "Missing date range" });
-    }
 
     const start = new Date(startDate);
     const end = new Date(endDate);
